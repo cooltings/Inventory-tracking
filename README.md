@@ -86,6 +86,10 @@ On macOS or Linux, run `./build_mac_linux.sh`, or run from source with `pip inst
 
 **Past sales / profit adjustments:** on the Sold tab press **Add**, or use **Add Past Sales / Profit Adjustment...** on the Dashboard. Enter earlier sales as one total: how many phones, the revenue and the profit (negative for a loss). Give it a date to put it in that month, or leave it undated so it only counts towards all-time. It's included in every total and the running profit, it syncs, and you can edit or delete it like any sale.
 
+**Export for Copilot / ChatGPT / Excel:** **File > Export All for Copilot / Excel (.xlsx)** (Ctrl+Shift+E) saves everything in one spreadsheet. Upload it to Copilot (or ChatGPT) and ask questions such as "which faulty phones are worth repairing?" or "what's my profit by brand?". It also opens in Excel.
+- **Sheets:** About (what each sheet is for), Summary, Devices (stock, purchase / repair costs, list prices, failed tests, notes), Parts, Sales (actual profit), Job Lots Bought + items (cost allocations), Lots To Sell + items, and Test Results.
+- **No direct link:** the app doesn't connect to Copilot itself, so export again whenever you want fresh figures.
+
 **Selling your own job lots:** select phones (e.g. broken ones) or parts, then press **Sell as Job Lot** (Ctrl+Shift+J or right-click). Enter the lot's list price, P&P and postage cost.
 - **Estimate:** the app adds up what the items cost you (purchase + repairs), works out the fees from your fee settings and shows the **estimated profit**, margin and break-even price. The lot's **Fees** boxes (final value fee %, fixed fee and promoted %) start from your Settings and can be changed for each lot. When every item has a list price, it also compares the lot with selling them one by one.
 - **Each item's share:** the lot price, fees and postage are shared across the items by their own list price (else by cost), so every phone shows its own estimated profit.

@@ -21,7 +21,7 @@ from .widgets import UI, fmt_ts
 SHORTCUTS = """
 <b>Ctrl+N</b> Add item &nbsp; <b>Enter</b> Edit &nbsp; <b>Del</b> Delete<br>
 <b>Ctrl+M</b> Notes &amp; photos &nbsp; <b>Ctrl+S</b> Mark as sold<br>
-<b>Ctrl+J</b> Add to job lot (bought) &nbsp; <b>Ctrl+Shift+J</b> Sell as job lot &nbsp; <b>Ctrl+T</b> Test device &nbsp; <b>Ctrl+R</b> Test report PDF<br>
+<b>Ctrl+J</b> Add to job lot (bought) &nbsp; <b>Ctrl+Shift+J</b> Sell as job lot &nbsp; <b>Ctrl+Shift+E</b> Export all for Copilot &nbsp; <b>Ctrl+T</b> Test device &nbsp; <b>Ctrl+R</b> Test report PDF<br>
 <b>Ctrl+U</b> Use part on device &nbsp; <b>Ctrl+D</b> Duplicate<br>
 <b>Ctrl+F</b> Search this tab &nbsp; <b>Ctrl+K</b> Search everything<br>
 <b>Ctrl+Shift+I</b> Import backup .zip<br>
@@ -160,6 +160,10 @@ class MainWindow(QMainWindow):
                                          "Ctrl+Shift+I", "Load a backup / import zip")
         self.a_settings = self._act("Settings", self.open_settings, "Ctrl+,")
         self.a_export = self._act("Export CSV...", t("export_csv"), "Ctrl+E")
+        self.a_export_ai = self._act("Export All for Copilot / Excel (.xlsx)...",
+                                     self.export_for_ai, "Ctrl+Shift+E",
+                                     "Everything (stock, costs, lots, tests, sales) in one "
+                                     "spreadsheet to upload to Copilot / ChatGPT")
         self.a_import = self._act("Import CSV...", t("import_csv"), "Ctrl+I")
         self.a_refresh = self._act("Refresh", self.refresh_all, "F5")
         for i in range(9):
@@ -183,6 +187,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_import_backup)
         m.addAction(self.a_import)
         m.addAction(self.a_export)
+        m.addAction(self.a_export_ai)
         m.addSeparator()
         m.addAction(self.a_backup)
         m.addAction(self.a_backups)
@@ -362,6 +367,28 @@ class MainWindow(QMainWindow):
                           "<p>Stock, parts, repairs, sales and profit tracking for eBay sellers.</p>"
                           f"<p>Data folder:<br><code>{data_dir()}</code></p>"
                           "<p>All data stays on this computer.</p>")
+
+    def export_for_ai(self):
+        import datetime as dt
+        from PySide6.QtWidgets import QFileDialog
+        from . import export_ai, fileio
+        default = f"Zaf-Inventory-data-{dt.date.today().isoformat()}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "Export All for Copilot / Excel", default,
+                                              "Excel workbook (*.xlsx)")
+        if not path:
+            return
+        if not fileio.is_uri(path) and not str(path).lower().endswith(".xlsx"):
+            path = f"{path}.xlsx"
+        try:
+            fileio.write_bytes(path, export_ai.export_bytes(self.db))
+        except Exception as exc:   # noqa: BLE001 - show any failure to the user
+            QMessageBox.critical(self, "Export Failed", str(exc))
+            return
+        QMessageBox.information(
+            self, "Exported", f"Saved {fileio.display_name(path)}.\n\nUpload it to Copilot "
+            "(or ChatGPT) and ask about it, e.g. \"Which faulty phones are worth repairing?\" "
+            "or \"What's my profit by brand?\". It also opens in Excel. The About sheet "
+            "explains every sheet.")
 
     def maintenance(self):
         result = self.db.integrity_check()
