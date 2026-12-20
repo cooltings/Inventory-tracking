@@ -96,6 +96,7 @@ def build_sheets(db):
         cost = num(d.get("purchase_price")) + num(d.get("repair_cost"))
         status = d.get("status") or ""
         section = ("Sold" if status == "Sold" else "Written Off" if status == WRITTEN_OFF
+                   else "Reserved" if status == "Reserved"
                    else "Working" if d.get("category") == "working" else "Faulty")
         end = d.get("sold_at") or today
         lot = lots.get(("devices", d["id"]))

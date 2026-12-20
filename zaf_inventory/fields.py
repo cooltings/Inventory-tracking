@@ -13,7 +13,7 @@ class Field:
     key: str
     label: str
     # text, multiline, combo (editable w/ suggestions), choice (fixed list),
-    # money, int, percent, date, faults, readonly
+    # money, int, percent, date, faults, bool (tick box), readonly
     kind: str = "text"
     options: tuple = ()
     suggest: Optional[str] = None  # settings list that feeds suggestions
@@ -22,7 +22,7 @@ class Field:
     tip: str = ""
 
 
-SQL_TYPES = {"money": "REAL", "int": "INTEGER", "percent": "INTEGER"}
+SQL_TYPES = {"money": "REAL", "int": "INTEGER", "percent": "INTEGER", "bool": "INTEGER"}
 NUMERIC_KINDS = {"money", "int", "percent"}
 
 # --------------------------------------------------------------------------- lists
@@ -30,11 +30,15 @@ GRADES = ("Brand New", "Like New", "A - Excellent", "B - Good", "C - Fair",
           "D - Poor", "For Parts / Not Working")
 NETWORKS = ("Unlocked", "EE", "O2", "Vodafone", "Three", "Tesco Mobile",
             "giffgaff", "Sky", "Other / Locked", "Unknown")
+# phones always have an IMEI; tablets and laptops only when they take a SIM (Cellular)
+PHONE = "Phone"
+DEVICE_TYPES = (PHONE, "Tablet", "Laptop")
+RESERVED = "Reserved"
 RAM = ("1GB", "2GB", "3GB", "4GB", "6GB", "8GB", "12GB", "16GB")
 STORAGE = ("8GB", "16GB", "32GB", "64GB", "128GB", "256GB", "512GB", "1TB", "2TB")
 # Written-off items stay on record but are left out of stock counts and values.
 WRITTEN_OFF = "Written Off"
-DEVICE_STATUSES = ("In Stock", "Listed", "Reserved", "Awaiting Repair",
+DEVICE_STATUSES = ("In Stock", "Listed", RESERVED, "Awaiting Repair",
                    "In Repair", "On Hold", WRITTEN_OFF)
 PART_CONDITIONS = ("New - Genuine", "New - Aftermarket", "Used - Pulled",
                    "Refurbished", "Faulty / Untested")
@@ -69,12 +73,17 @@ DEFAULT_LISTS = {
                 "Auction", "Wholesale", "Private sale"],
     "platforms": ["eBay", "Facebook Marketplace", "Back Market", "CeX",
                   "Local / Cash", "Other"],
+    "networks": list(NETWORKS),
     "locations": ["Shelf A", "Shelf B", "Drawer 1", "Drawer 2", "Repair bench"],
 }
 
 # --------------------------------------------------------------------------- devices
 DEVICE_FIELDS = [
     Field("sku", "SKU", "readonly"),
+    Field("device_type", "Type", "choice", options=DEVICE_TYPES,
+          tip="Phone, tablet or laptop. Tablets / laptops only show IMEI when Cellular is ticked"),
+    Field("cellular", "Cellular", "bool", column=False,
+          tip="Tick for a tablet / laptop that takes a SIM (has an IMEI)"),
     Field("brand", "Brand", "combo", suggest="brands", required=True),
     Field("model", "Model", "combo", required=True, tip="e.g. iPhone 12 Pro"),
     Field("model_number", "Model No.", "text", column=False, tip="e.g. A2403 or SM-G991B"),
@@ -82,9 +91,11 @@ DEVICE_FIELDS = [
     Field("ram", "RAM", "combo", options=RAM, column=False),
     Field("colour", "Colour", "combo"),
     Field("imei", "IMEI", "text", tip="15 digit IMEI (*#06#)"),
+    Field("imei2", "IMEI 2", "text", tip="Second IMEI on dual SIM phones (*#06# shows both)"),
     Field("serial", "Serial No.", "text"),
     Field("quantity", "Qty", "int", tip="Number of identical units in this line"),
-    Field("network", "Network", "choice", options=NETWORKS),
+    Field("network", "Network", "combo", suggest="networks",
+          tip="Pick or type a network; new ones are added to the list (Settings > Lists)"),
     Field("grade", "Grade", "choice", options=GRADES),
     Field("battery_health", "Battery %", "percent"),
     Field("battery_cycles", "Battery Cycles", "int", column=False,
@@ -92,6 +103,8 @@ DEVICE_FIELDS = [
     Field("os_version", "OS Version", "text", column=False, tip="e.g. iOS 17.5 or Android 14"),
     Field("faults", "Faults", "faults"),
     Field("status", "Status", "choice", options=DEVICE_STATUSES),
+    Field("reserved_for", "Reserved For", "text", column=False,
+          tip="Who it's reserved for / deposit details (status Reserved)"),
     Field("listed_at", "Listed On", "date",
           tip="Filled in automatically the first time the status is set to Listed"),
     Field("location", "Location", "combo", suggest="locations"),

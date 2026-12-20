@@ -45,13 +45,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
         self.dashboard = Dashboard(db)
         self.dashboard.open_item.connect(self.jump_to)
-        self.inv = {k: InventoryTab(db, k) for k in ("working", "faulty", "parts", "sales")}
+        self.inv = {k: InventoryTab(db, k)
+                    for k in ("working", "faulty", "reserved", "parts", "sales")}
         self.sheets = SheetsTab(db)
         self.calc = FeeCalculatorTab(db)
         self.activity = ActivityTab(db)
         self.tabs.addTab(self.dashboard, "Dashboard")
         self.tabs.addTab(self.inv["working"], "Working Phones")
         self.tabs.addTab(self.inv["faulty"], "Faulty / Repairs")
+        self.tabs.addTab(self.inv["reserved"], "Reserved")
         self.tabs.addTab(self.inv["parts"], "Parts")
         self.tabs.addTab(self.inv["sales"], "Sold")
         self.joblots = JobLotsTab(db)          # lots bought
@@ -259,7 +261,7 @@ class MainWindow(QMainWindow):
         tab = self.tabs.widget(index)
         inv = isinstance(tab, InventoryTab)
         kind = tab.kind if inv else None
-        devices = kind in ("working", "faulty")
+        devices = kind in ("working", "faulty", "reserved")
         self.a_add.setEnabled(inv or tab is self.sheets)
         self.a_add.setToolTip("Add past sales / a profit adjustment" if kind == "sales"
                               else "Add a new item  (Ctrl+N)")
@@ -275,7 +277,8 @@ class MainWindow(QMainWindow):
         self.a_test.setEnabled(devices)
         self.a_report.setEnabled(devices)
         self.a_move.setEnabled(devices)
-        self.a_move.setText("Move to Faulty" if kind == "working" else "Move to Working")
+        self.a_move.setText("Move to Faulty" if kind == "working" else
+                            "Move Working/Faulty" if kind == "reserved" else "Move to Working")
         self.a_return.setEnabled(kind == "sales")
         self.a_calc.setEnabled(inv and kind != "sales")
         if tab is self.dashboard:
@@ -316,6 +319,10 @@ class MainWindow(QMainWindow):
 
     def jump_to(self, where, row_id):
         key = {"sold": None}.get(where, where)
+        if where in ("working", "faulty") and row_id is not None:
+            d = self.db.get("devices", row_id)
+            if d and d.get("status") == "Reserved":
+                key = "reserved"
         if where == "sold":
             # a sold device: find its sale record
             row = self.db.conn.execute("SELECT id FROM sales WHERE item_kind='device' AND item_id=? "

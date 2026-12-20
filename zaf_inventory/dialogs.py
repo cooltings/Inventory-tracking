@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
 from . import backup, fileio
 from .paths import is_android
 from .db import calc_profit, device_title, imei_valid, num, part_title, today_iso
-from .fields import (DEVICE_FIELDS, EXCLUDED_SALE_STATUSES, PART_FIELDS, SALE_STATUSES)
+from .fields import (DEVICE_FIELDS, EXCLUDED_SALE_STATUSES, PART_FIELDS, PHONE, RESERVED,
+                     SALE_STATUSES)
 from .widgets import UI, FormPanel, NotesWidget, PhotosWidget, fmt_ts, money
 
 KEEP_ON_ADD_ANOTHER = {"brand", "model", "storage", "source", "purchase_date", "location",
@@ -37,6 +38,9 @@ class ItemDialog(QDialog):
         super().__init__(parent)
         self.db, self.table = db, table
         self.record = record
+        self.reserve = not record and category == "reserved"   # added from the Reserved tab
+        if self.reserve:
+            category = "working"
         self.category = (record or {}).get("category", category)
         self.entity = "device" if table == "devices" else "part"
         self.saved_id = record["id"] if record else None
@@ -65,6 +69,9 @@ class ItemDialog(QDialog):
 
         if table == "devices":
             self.form.widgets["imei"].editingFinished.connect(self._check_imei_live)
+            self.form.widgets["imei2"].editingFinished.connect(self._check_imei_live)
+            self.form.widgets["device_type"].currentTextChanged.connect(self._type_changed)
+            self.form.widgets["cellular"].toggled.connect(self._type_changed)
         self.imei_hint = QLabel()
         lay.addWidget(self.imei_hint)
 
@@ -89,22 +96,45 @@ class ItemDialog(QDialog):
         lay.addLayout(row)
 
         if record:
-            self.form.set_values(record)
+            self.form.set_values({**record, "device_type": record.get("device_type") or PHONE})
         else:
             self.form.set_values(self._defaults())
+        self._type_changed()
         self._update_header()
 
     def _defaults(self):
         if self.table == "devices":
-            return {"status": "In Stock" if self.category == "working" else "Awaiting Repair",
+            status = RESERVED if self.reserve else \
+                "In Stock" if self.category == "working" else "Awaiting Repair"
+            return {"status": status, "device_type": PHONE, "cellular": 0,
                     "quantity": 1, "purchase_date": today_iso(),
                     "grade": "For Parts / Not Working" if self.category == "faulty" else ""}
         return {"status": "In Stock", "quantity": 1, "purchase_date": today_iso()}
 
+    def _type_changed(self, *_):
+        """Phones show IMEI / network; tablets & laptops only when Cellular is ticked."""
+        if self.table != "devices":
+            return
+        f = self.form
+        phone = (f.value_of("device_type") or PHONE) == PHONE
+        f.set_visible("cellular", not phone)
+        sim = phone or bool(f.value_of("cellular"))
+        for key in ("imei", "imei2", "network"):
+            f.set_visible(key, sim)
+        if not self.saved_id:
+            self._update_header()
+
+    def _has_sim(self):
+        return self.table == "devices" and ((self.form.value_of("device_type") or PHONE) == PHONE
+                                            or bool(self.form.value_of("cellular")))
+
     def _kind_label(self):
         if self.table == "parts":
             return "Part"
-        return "Working Phone" if self.category == "working" else "Faulty Device"
+        kind = (self.form.value_of("device_type") or PHONE) if hasattr(self, "form") else PHONE
+        if self.reserve:
+            return f"Reserved {kind}"
+        return f"Working {kind}" if self.category == "working" else f"Faulty {kind}"
 
     def _update_header(self):
         if self.saved_id:
@@ -125,13 +155,21 @@ class ItemDialog(QDialog):
         self.imei_hint.setText("Listing title copied to clipboard.")
 
     def _check_imei_live(self):
-        imei = self.form.value_of("imei")
         msgs = []
-        if imei and not imei_valid(imei):
-            msgs.append("IMEI does not pass the checksum - double check it.")
-        dupes = self.db.find_imei(imei, exclude_id=self.saved_id) if imei else []
-        if dupes:
-            msgs.append("Same IMEI already on " + ", ".join(d["sku"] for d in dupes))
+        if not self._has_sim():
+            self.imei_hint.setText("")
+            return msgs
+        imeis = [(n, self.form.value_of(k)) for n, k in (("IMEI", "imei"), ("IMEI 2", "imei2"))]
+        for name, imei in imeis:
+            if not imei:
+                continue
+            if not imei_valid(imei):
+                msgs.append(f"{name} does not pass the checksum - double check it.")
+            dupes = self.db.find_imei(imei, exclude_id=self.saved_id)
+            if dupes:
+                msgs.append(f"Same {name} already on " + ", ".join(d["sku"] for d in dupes))
+        if imeis[0][1] and imeis[0][1] == imeis[1][1]:
+            msgs.append("IMEI and IMEI 2 are the same.")
         colour = "#f87171" if msgs else ""
         self.imei_hint.setStyleSheet(f"color: {colour}")
         self.imei_hint.setText("  ".join(msgs))
@@ -149,6 +187,11 @@ class ItemDialog(QDialog):
                     self, "Check IMEI", "\n".join(msgs) + "\n\nSave anyway?") != QMessageBox.Yes:
                 return
         data = self.form.values()
+        if self.table == "devices":
+            net = (data.get("network") or "").strip()
+            nets = self.db.get_list("networks")
+            if net and net.lower() not in {n.lower() for n in nets}:
+                self.db.set_list("networks", nets + [net])   # new networks join the list
         if self.saved_id:
             self.db.update(self.table, self.saved_id, data)
             self.db.log("Edited", self.entity, self.saved_id, self._current_title())
@@ -558,7 +601,7 @@ class UsePartDialog(QDialog):
 class SettingsDialog(QDialog):
     LISTS = [("brands", "Brands"), ("faults", "Fault List"), ("part_types", "Part Types"),
              ("sources", "Bought From"), ("platforms", "Sale Platforms"),
-             ("locations", "Storage Locations")]
+             ("locations", "Storage Locations"), ("networks", "Networks")]
 
     def __init__(self, db, parent=None):
         super().__init__(parent)

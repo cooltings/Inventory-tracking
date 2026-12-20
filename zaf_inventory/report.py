@@ -128,14 +128,16 @@ def report_html(db, device_id) -> str:
         ("Brand", _e(device.get("brand"))), ("Model", _e(device.get("model"))),
         ("Model number", _e(device.get("model_number"))), ("Colour", _e(device.get("colour"))),
         ("Storage", _e(device.get("storage"))), ("RAM", _e(device.get("ram"))),
-        ("IMEI", f"<b>{_e(imei)}</b>" if imei else ""), ("Serial number", f"<b>{_e(device.get('serial'))}</b>"
+        ("IMEI", f"<b>{_e(imei)}</b>" if imei else ""),
+        ("IMEI 2", f"<b>{_e(device.get('imei2'))}</b>" if device.get("imei2") else ""),
+        ("Serial number", f"<b>{_e(device.get('serial'))}</b>"
                                                        if device.get("serial") else ""),
         ("Network", _e(device.get("network"))), ("OS version", _e(device.get("os_version"))),
         ("Battery health", _battery(device)), ("Cosmetic condition", _e(device.get("grade"))),
         ("SKU", _e(device.get("sku"))), ("Quantity", ""),
         ("Tested by", _e(meta.get("tested_by"))), ("Date tested", _e(_date(meta.get("tested_at")))),
     ]
-    pairs = [p for p in pairs if p[0] != "Quantity"]
+    pairs = [p for p in pairs if p[0] != "Quantity" and (p[0] != "IMEI 2" or p[1])]
     parts.append("<p style='margin:6px 0 3px 0; font-size:11pt;'><b>Device details</b></p>")
     parts.append(_grid(pairs))
     if device.get("cosmetic_notes"):

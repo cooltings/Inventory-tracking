@@ -17,7 +17,7 @@ from .device_test import TestDialog, export_report
 from .dialogs import (AdjustmentDialog, ItemDialog, NotesDialog, ReturnDialog, SaleDialog, UsePartDialog,
                       restore_with_prompt)
 from .fields import (DEVICE_FIELDS, DEVICE_STATUSES, EXCLUDED_SALE_STATUSES, NUMERIC_KINDS,
-                     PART_FIELDS, PART_STATUSES, SALE_FIELDS, WRITTEN_OFF)
+                     PART_FIELDS, PART_STATUSES, RESERVED, SALE_FIELDS, WRITTEN_OFF)
 from .widgets import fmt_date, fmt_ts, money
 
 NUMERIC = NUMERIC_KINDS | {"pct1", "notes", "days"}
@@ -44,10 +44,11 @@ TAB_CONFIG = {
                                             ("photo_count", "Photos", "int"),
                                             ("note_count", "Notes", "notes")]),
         "hidden": {"accessories", "ebay_item_id", "source", "repair_cost", "photo_count",
+                   "cellular", "imei2", "reserved_for",
                    "purchase_date", "model_number", "ram", "battery_cycles", "os_version"},
-        "filters": [("brand", "Brands"), ("model", "Models"), ("storage", "Storage"),
-                    ("grade", "Grades"), ("network", "Networks"), ("faults", "Faults"),
-                    ("status", "Statuses"), ("location", "Locations")],
+        "filters": [("device_type", "Types"), ("brand", "Brands"), ("model", "Models"),
+                    ("storage", "Storage"), ("grade", "Grades"), ("network", "Networks"),
+                    ("faults", "Faults"), ("status", "Statuses"), ("location", "Locations")],
     },
     "faulty": {
         "title": "Faulty / Repairs", "table": "devices", "entity": "device",
@@ -61,12 +62,13 @@ TAB_CONFIG = {
                                             ("photo_count", "Photos", "int"),
                                             ("note_count", "Notes", "notes")]),
         "hidden": {"accessories", "ebay_item_id", "source", "battery_health", "photo_count",
+                   "cellular", "imei2", "reserved_for",
                    "listed_at", "days_listed",
                    "purchase_date", "est_profit", "model_number", "ram", "battery_cycles",
                    "os_version", "test_summary"},
-        "filters": [("brand", "Brands"), ("model", "Models"), ("faults", "Faults"),
-                    ("status", "Statuses"), ("grade", "Grades"), ("network", "Networks"),
-                    ("location", "Locations")],
+        "filters": [("device_type", "Types"), ("brand", "Brands"), ("model", "Models"),
+                    ("faults", "Faults"), ("status", "Statuses"), ("grade", "Grades"),
+                    ("network", "Networks"), ("location", "Locations")],
     },
     "parts": {
         "title": "Parts", "table": "parts", "entity": "part",
@@ -92,6 +94,17 @@ TAB_CONFIG = {
         "filters": [("platform", "Platforms"), ("brand", "Brands"), ("status", "Statuses"),
                     ("item_kind", "Types")],
     },
+}
+
+# Reserved: devices put aside for a buyer, working or faulty, kept out of those tabs
+TAB_CONFIG["reserved"] = {
+    **TAB_CONFIG["working"], "title": "Reserved",
+    "columns": [("sku", "SKU", "readonly"), ("section", "Section", "text"),
+                ("reserved_for", "Reserved For", "text")]
+    + [c for c in TAB_CONFIG["working"]["columns"] if c[0] not in ("sku",)],
+    "hidden": (TAB_CONFIG["working"]["hidden"] - {"reserved_for"})
+    | {"listed_at", "days_listed", "est_profit", "joblot_name", "lot_pl", "sell_lot_name"},
+    "filters": [("section", "Sections")] + TAB_CONFIG["working"]["filters"],
 }
 
 PERIODS = ["All time", "Today", "This week", "This month", "Last month", "Last 30 days",
@@ -166,6 +179,8 @@ class RowsModel(QAbstractTableModel):
                 return f"{v}%"
             if kind == "notes":
                 return f"✎ {v}" if v else ""
+            if kind == "bool":
+                return "Yes" if num(v) else ""
             if kind == "item_kind" or key == "item_kind":
                 return str(v).title()
             return str(v)
@@ -357,7 +372,7 @@ class InventoryTab(QWidget):
 
     # ------------------------------------------------------------------ data
     def load_rows(self):
-        if self.kind in ("working", "faulty"):
+        if self.kind in ("working", "faulty", "reserved"):
             return self.db.list_devices(self.kind)
         if self.kind == "parts":
             return self.db.list_parts()
@@ -429,7 +444,7 @@ class InventoryTab(QWidget):
         shown = f"{len(rows)} of {total} shown" if len(rows) != total else f"{total} lines"
         written_off = [r for r in rows if r.get("written_off")]
         rows = [r for r in rows if not r.get("written_off")]
-        if self.kind in ("working", "faulty"):
+        if self.kind in ("working", "faulty", "reserved"):
             units = sum(int(num(r.get("quantity"), 1)) for r in rows)
             cost = sum(r["total_cost"] * int(num(r.get("quantity"), 1)) for r in rows)
             listv = sum(num(r.get("list_price")) * int(num(r.get("quantity"), 1)) for r in rows)
@@ -583,7 +598,7 @@ class InventoryTab(QWidget):
         if not r or self.kind == "sales":
             return
         rec = self.db.get(self.table_name, r["id"])
-        for k in ("id", "sku", "imei", "serial", "created_at", "updated_at", "sold_at",
+        for k in ("id", "sku", "imei", "imei2", "serial", "created_at", "updated_at", "sold_at",
                   "ebay_item_id"):
             rec.pop(k, None)
         new_id = self.db.insert(self.table_name, rec)
@@ -664,11 +679,32 @@ class InventoryTab(QWidget):
         rows = self.selected()
         if not rows or self.table_name != "devices":
             return
-        target = "faulty" if self.kind == "working" else "working"
         for r in rows:
+            target = "faulty" if r.get("category") == "working" else "working"
             self.db.move_device(r["id"], target)
-        label = "Faulty / Repairs" if target == "faulty" else "Working Phones"
+        if self.kind == "reserved":
+            self._done(f"Moved {len(rows)} reserved device(s) between Working and Faulty.")
+            return
+        label = "Faulty / Repairs" if self.kind == "working" else "Working Phones"
         self._done(f"Moved {len(rows)} device(s) to {label}.")
+
+    def reserve(self):
+        rows = [r for r in self.selected() if self.table_name == "devices"]
+        if not rows:
+            return
+        who, ok = QInputDialog.getText(self, "Reserve", f"Reserve {len(rows)} device(s).\n\n"
+                                       "Reserved for (name / deposit, optional):")
+        if not ok:
+            return
+        for r in rows:
+            self.db.reserve_device(r["id"], who.strip())
+        self._done(f"{len(rows)} device(s) reserved. See the Reserved tab.")
+
+    def unreserve(self):
+        rows = self.selected()
+        for r in rows:
+            self.db.unreserve_device(r["id"])
+        self._done(f"{len(rows)} device(s) back in stock.")
 
     def set_status(self, status):
         rows = self.selected()
@@ -828,10 +864,11 @@ class InventoryTab(QWidget):
                         skipped += 1
                         continue
                     if self.table_name == "devices":
-                        data["category"] = self.kind
+                        data["category"] = "working" if self.kind == "reserved" else self.kind
                         data.setdefault("quantity", 1)
                         data["quantity"] = data["quantity"] or 1
                         data["status"] = data.get("status") or (
+                            RESERVED if self.kind == "reserved" else
                             "In Stock" if self.kind == "working" else "Awaiting Repair")
                     else:
                         data["status"] = data.get("status") or "In Stock"
@@ -875,8 +912,13 @@ class InventoryTab(QWidget):
             menu.addAction("Mark as Sold...", self.sell)
             if self.table_name == "devices":
                 menu.addAction("Use Part From Stock...", self.use_part)
-                menu.addAction("Move to Faulty / Repairs" if self.kind == "working"
-                               else "Move to Working Phones (repaired)", self.move)
+                if self.kind == "reserved":
+                    menu.addAction("Unreserve (back to stock)", self.unreserve)
+                    menu.addAction("Move Between Working / Faulty", self.move)
+                else:
+                    menu.addAction("Reserve...", self.reserve)
+                    menu.addAction("Move to Faulty / Repairs" if self.kind == "working"
+                                   else "Move to Working Phones (repaired)", self.move)
             menu.addAction("Add to Job Lot (bought)...", self.add_to_joblot)
             menu.addAction("Sell as Job Lot...", self.sell_as_joblot)
             menu.addAction("Write Off...", self.write_off)
@@ -886,6 +928,8 @@ class InventoryTab(QWidget):
             menu.addSeparator()
             menu.addAction("Copy Listing Title", self.copy_title)
             menu.addAction("Copy IMEI", lambda: self.copy_value("imei"))
+            if self.table_name == "devices" and r.get("imei2"):
+                menu.addAction("Copy IMEI 2", lambda: self.copy_value("imei2"))
             menu.addAction("Copy Serial No.", lambda: self.copy_value("serial"))
             menu.addAction("Copy SKU", lambda: self.copy_value("sku"))
             menu.addAction("Copy Selected Rows", self.copy_rows)

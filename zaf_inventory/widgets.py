@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QCompleter, QDateEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDateEdit,
                                QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
@@ -17,6 +17,43 @@ from .paths import photos_dir
 UI = {"currency": "£"}
 BLANK_DATE = QDate(2000, 1, 1)
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.heic)"
+
+
+class DateEdit(QDateEdit):
+    """A date box that can be blank. Opening or typing in a blank one starts at today
+    (not 1 Jan 2000); Delete clears it again."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCalendarPopup(True)
+        self.setDisplayFormat("dd/MM/yyyy")
+        self.setMinimumDate(BLANK_DATE)
+        self.setSpecialValueText(" ")
+        self.setDate(BLANK_DATE)
+
+    def is_blank(self):
+        return self.date() == BLANK_DATE
+
+    def _wake(self):
+        if self.is_blank():
+            self.setDate(QDate.currentDate())
+            self.calendarWidget().setSelectedDate(QDate.currentDate())
+
+    def mousePressEvent(self, event):
+        self._wake()
+        super().mousePressEvent(event)
+
+    def wheelEvent(self, event):
+        self._wake()
+        super().wheelEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete:
+            self.setDate(BLANK_DATE)
+            return
+        if event.key() not in (Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Escape):
+            self._wake()
+        super().keyPressEvent(event)
 
 
 def money(value, blank=""):
@@ -115,6 +152,7 @@ class FormPanel(QWidget):
         super().__init__(parent)
         self.db, self.table, self.fields = db, table, fields
         self.widgets = {}
+        self.labels = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         grid = QGridLayout()
@@ -133,6 +171,7 @@ class FormPanel(QWidget):
                 continue
             row, col = divmod(idx, columns)
             label = QLabel(f.label + (" *" if f.required else ""))
+            self.labels[f.key] = label
             grid.addWidget(label, row, col * 2, Qt.AlignRight | Qt.AlignVCenter)
             grid.addWidget(w, row, col * 2 + 1)
             idx += 1
@@ -171,7 +210,9 @@ class FormPanel(QWidget):
             w.setInsertPolicy(QComboBox.NoInsert)
         elif f.kind == "choice":
             w = QComboBox()
-            w.addItems([""] + list(f.options))
+            w.addItems([""] + list(f.options) + (self.db.get_list(f.suggest) if f.suggest else []))
+        elif f.kind == "bool":
+            w = QCheckBox()
         elif f.kind == "money":
             w = QDoubleSpinBox()
             w.setRange(-1_000_000, 10_000_000)
@@ -187,11 +228,7 @@ class FormPanel(QWidget):
             w.setSuffix(" %")
             w.setSpecialValueText("—")
         elif f.kind == "date":
-            w = QDateEdit(calendarPopup=True)
-            w.setDisplayFormat("dd/MM/yyyy")
-            w.setMinimumDate(BLANK_DATE)
-            w.setSpecialValueText(" ")
-            w.setDate(BLANK_DATE)
+            w = DateEdit()
         elif f.kind == "faults":
             w = FaultPicker(self.db.all_faults())
         else:
@@ -215,6 +252,8 @@ class FormPanel(QWidget):
             return w.value()
         if f.kind == "percent":
             return w.value() or None
+        if f.kind == "bool":
+            return 1 if w.isChecked() else 0
         if f.kind == "date":
             return "" if w.date() == BLANK_DATE else w.date().toString("yyyy-MM-dd")
         if f.kind == "faults":
@@ -245,11 +284,18 @@ class FormPanel(QWidget):
                 w.setValue(num(v))
             elif f.kind in ("int", "percent"):
                 w.setValue(int(num(v)))
+            elif f.kind == "bool":
+                w.setChecked(bool(num(v)))
             elif f.kind == "date":
                 d = QDate.fromString(str(v or "")[:10], "yyyy-MM-dd")
                 w.setDate(d if d.isValid() else BLANK_DATE)
             elif f.kind == "faults":
                 w.set_value(v)
+
+    def set_visible(self, key, visible):
+        self.widgets[key].setVisible(visible)
+        if key in self.labels:
+            self.labels[key].setVisible(visible)
 
     def missing_required(self):
         return [f.label for f in self.fields if f.required and not self.value_of(f.key)]

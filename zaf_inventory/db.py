@@ -7,8 +7,8 @@ from pathlib import Path
 
 from .checklist import summarise, summary_text
 from .paths import is_android
-from .fields import (DEFAULT_LISTS, DEVICE_FIELDS, EXCLUDED_SALE_STATUSES,
-                     PART_FIELDS, SALE_FIELDS, SQL_TYPES, WRITTEN_OFF)
+from .fields import (DEFAULT_LISTS, DEVICE_FIELDS, EXCLUDED_SALE_STATUSES, PART_FIELDS, PHONE,
+                     RESERVED, SALE_FIELDS, SQL_TYPES, WRITTEN_OFF)
 
 DEFAULT_SETTINGS = {
     "currency": "£",
@@ -376,8 +376,12 @@ class Database:
         return [dict(r) for r in self.conn.execute(sql, params)]
 
     def list_devices(self, category):
-        rows = self._with_counts("devices", "device",
-                                 "t.category=? AND COALESCE(t.status,'') != 'Sold'", (category,))
+        """Devices in stock for a tab: 'working', 'faulty' or 'reserved' (either kind)."""
+        if category == "reserved":
+            rows = self._with_counts("devices", "device", "COALESCE(t.status,'') = ?", (RESERVED,))
+        else:
+            rows = self._with_counts("devices", "device", "t.category=? AND COALESCE(t.status,'') "
+                                     "NOT IN ('Sold', ?)", (category, RESERVED))
         today = dt.date.today()
         lots = self.joblot_pl_map()
         selling = self.sell_lot_names()
@@ -398,6 +402,8 @@ class Database:
             lot = lots.get(("devices", r["id"]))
             r["joblot_name"], r["lot_pl"] = (lot[0], lot[1]) if lot else ("", None)
             r["sell_lot_name"] = selling.get(r.get("sell_lot_uid"), "")
+            r["device_type"] = r.get("device_type") or PHONE
+            r["section"] = "Working" if r.get("category") == "working" else "Faulty"
         return rows
 
     def list_parts(self):
@@ -440,20 +446,23 @@ class Database:
         digits = "".join(c for c in str(imei) if c.isalnum())
         if not digits:
             return []
-        rows = self.conn.execute("SELECT * FROM devices WHERE REPLACE(REPLACE(imei,' ',''),'-','')=?",
-                                 (digits,))
+        rows = self.conn.execute(
+            "SELECT * FROM devices WHERE REPLACE(REPLACE(imei,' ',''),'-','')=:d "
+            "OR REPLACE(REPLACE(imei2,' ',''),'-','')=:d", {"d": digits})
         return [dict(r) for r in rows if r["id"] != exclude_id]
 
     def global_search(self, text, limit=200):
         like = f"%{text.strip()}%"
         out = []
-        q = """SELECT id, category, sku, brand, model, storage, colour, imei, status
-               FROM devices WHERE sku LIKE :q OR imei LIKE :q OR serial LIKE :q OR brand LIKE :q
+        q = """SELECT id, category, sku, brand, model, storage, colour, imei, status, device_type
+               FROM devices WHERE sku LIKE :q OR imei LIKE :q OR imei2 LIKE :q OR serial LIKE :q
+               OR brand LIKE :q OR reserved_for LIKE :q
                OR model LIKE :q OR faults LIKE :q OR description LIKE :q OR ebay_item_id LIKE :q
                OR id IN (SELECT entity_id FROM notes WHERE entity='device' AND body LIKE :q)"""
         for r in self.conn.execute(q, {"q": like}):
             r = dict(r)
-            where = "sold" if r["status"] == "Sold" else r["category"]
+            where = "sold" if r["status"] == "Sold" else \
+                "reserved" if r["status"] == RESERVED else r["category"]
             out.append({"where": where, "id": r["id"], "sku": r["sku"],
                         "title": device_title(r), "detail": r["imei"] or "", "status": r["status"]})
         q = """SELECT * FROM parts WHERE sku LIKE :q OR part_type LIKE :q OR brand LIKE :q
@@ -636,6 +645,21 @@ class Database:
                           commit=False)
             self.log(WRITTEN_OFF, entity, row_id,
                      f"{item.get('sku')}" + (f" - {reason}" if reason else ""), commit=False)
+
+    def reserve_device(self, device_id, reserved_for=""):
+        d = self.get("devices", device_id)
+        data = {"status": RESERVED}
+        if reserved_for:
+            data["reserved_for"] = reserved_for
+        self.update("devices", device_id, data)
+        self.log("Reserved", "device", device_id,
+                 f"{d.get('sku')}" + (f" for {reserved_for}" if reserved_for else ""))
+
+    def unreserve_device(self, device_id):
+        d = self.get("devices", device_id)
+        back = "In Stock" if d.get("category") == "working" else "Awaiting Repair"
+        self.update("devices", device_id, {"status": back, "reserved_for": ""})
+        self.log("Unreserved", "device", device_id, f"{d.get('sku')} -> {back}")
 
     def move_device(self, device_id, category):
         device = self.get("devices", device_id)

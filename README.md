@@ -86,6 +86,16 @@ On macOS or Linux, run `./build_mac_linux.sh`, or run from source with `pip inst
 
 **Past sales / profit adjustments:** on the Sold tab press **Add**, or use **Add Past Sales / Profit Adjustment...** on the Dashboard. Enter earlier sales as one total: how many phones, the revenue and the profit (negative for a loss). Give it a date to put it in that month, or leave it undated so it only counts towards all-time. It's included in every total and the running profit, it syncs, and you can edit or delete it like any sale.
 
+**Phones, tablets & laptops:** set **Type** on the add / edit form. Tablets and laptops only show Serial No.; tick **Cellular** to show IMEI and Network. Filter by type with the Types filter.
+
+**Dual SIM:** phones have **IMEI** and **IMEI 2**. Both are checked for typos and duplicates, searched, and printed on the test report.
+
+**Networks:** pick one or type a new one; new networks are added to the list. Edit the list in **Settings > Lists > Networks**.
+
+**Reserved:** right-click a phone > **Reserve...** (with who it's for / deposit). Reserved devices move to their own **Reserved** tab (working or faulty) until you **Unreserve** them or mark them sold.
+
+**Dates:** an empty date box opens at today's date, not January 2000. Press Delete to clear one.
+
 **Export for Copilot / ChatGPT / Excel:** **File > Export All for Copilot / Excel (.xlsx)** (Ctrl+Shift+E) saves everything in one spreadsheet. Upload it to Copilot (or ChatGPT) and ask questions such as "which faulty phones are worth repairing?" or "what's my profit by brand?". It also opens in Excel.
 - **Sheets:** About (what each sheet is for), Summary, Devices (stock, purchase / repair costs, list prices, failed tests, notes), Parts, Sales (actual profit), Job Lots Bought + items (cost allocations), Lots To Sell + items, and Test Results.
 - **No direct link:** the app doesn't connect to Copilot itself, so export again whenever you want fresh figures.

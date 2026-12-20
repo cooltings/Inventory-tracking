@@ -172,8 +172,8 @@ menu = win.menu_button.menu()
 titles = [a.text().replace("&", "") for a in menu.actions()]
 assert {"File", "Edit", "Item", "View", "Help", "Go to"} <= set(titles), titles
 go = next(a.menu() for a in menu.actions() if a.text() == "Go to")
-assert len(go.actions()) == win.tabs.count() == 9
-go.actions()[5].trigger()
+assert len(go.actions()) == win.tabs.count() == 10
+go.actions()[6].trigger()
 assert win.tabs.currentWidget() is win.lots
 file_menu = next(a.menu() for a in menu.actions() if a.text().replace("&", "") == "File")
 assert any("Backup" in a.text() for a in file_menu.actions())
