@@ -72,6 +72,7 @@ class ItemDialog(QDialog):
             self.form.widgets["imei2"].editingFinished.connect(self._check_imei_live)
             self.form.widgets["device_type"].currentTextChanged.connect(self._type_changed)
             self.form.widgets["cellular"].toggled.connect(self._type_changed)
+            self.form.widgets["dual_sim"].toggled.connect(self._type_changed)
         self.imei_hint = QLabel()
         lay.addWidget(self.imei_hint)
 
@@ -96,7 +97,10 @@ class ItemDialog(QDialog):
         lay.addLayout(row)
 
         if record:
-            self.form.set_values({**record, "device_type": record.get("device_type") or PHONE})
+            rec = {**record, "device_type": record.get("device_type") or PHONE}
+            if table == "devices" and rec.get("imei2") and not rec.get("dual_sim"):
+                rec["dual_sim"] = 1   # saved before the Dual SIM box existed
+            self.form.set_values(rec)
         else:
             self.form.set_values(self._defaults())
         self._type_changed()
@@ -112,15 +116,17 @@ class ItemDialog(QDialog):
         return {"status": "In Stock", "quantity": 1, "purchase_date": today_iso()}
 
     def _type_changed(self, *_):
-        """Phones show IMEI / network; tablets & laptops only when Cellular is ticked."""
+        """Phones show IMEI / network; other devices only when Cellular is ticked.
+        IMEI 2 shows when Dual SIM is ticked."""
         if self.table != "devices":
             return
         f = self.form
         phone = (f.value_of("device_type") or PHONE) == PHONE
         f.set_visible("cellular", not phone)
         sim = phone or bool(f.value_of("cellular"))
-        for key in ("imei", "imei2", "network"):
+        for key in ("imei", "dual_sim", "network"):
             f.set_visible(key, sim)
+        f.set_visible("imei2", sim and bool(f.value_of("dual_sim")))
         if not self.saved_id:
             self._update_header()
 
@@ -159,7 +165,9 @@ class ItemDialog(QDialog):
         if not self._has_sim():
             self.imei_hint.setText("")
             return msgs
-        imeis = [(n, self.form.value_of(k)) for n, k in (("IMEI", "imei"), ("IMEI 2", "imei2"))]
+        dual = bool(self.form.value_of("dual_sim"))
+        imeis = [(n, self.form.value_of(k) if k == "imei" or dual else "")
+                 for n, k in (("IMEI", "imei"), ("IMEI 2", "imei2"))]
         for name, imei in imeis:
             if not imei:
                 continue
@@ -188,6 +196,8 @@ class ItemDialog(QDialog):
                 return
         data = self.form.values()
         if self.table == "devices":
+            if not data.get("dual_sim"):
+                data["imei2"] = ""    # unticking Dual SIM drops the second IMEI
             net = (data.get("network") or "").strip()
             nets = self.db.get_list("networks")
             if net and net.lower() not in {n.lower() for n in nets}:
@@ -916,6 +926,7 @@ class BackupDialog(QDialog):
 class GlobalSearchDialog(QDialog):
     chosen = Signal(str, int)
     WHERE = {"working": "Working Phones", "faulty": "Faulty / Repairs", "parts": "Parts",
+             "sold_parts": "Sold Parts", "reserved": "Reserved",
              "sales": "Sold", "sold": "Sold (device)"}
 
     def __init__(self, db, parent=None, text=""):

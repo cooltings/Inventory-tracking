@@ -74,7 +74,7 @@ assert col(sheets["Job Lot Items"], "Lot") == ["Bought lot", "Bought lot"]
 assert col(sheets["Lots To Sell"], "Profit Basis") == ["Estimate"]
 assert sorted(col(sheets["Test Results"], "Result")) == ["Fail", "Pass"]
 summ = dict(sheets["Summary"]["rows"])
-assert summ["Total profit"] == 56 and summ["Working phones in stock"] == 1
+assert summ["Total profit from sales"] == 56 and summ["Working phones in stock"] == 1
 
 # through the window's File menu, saved as a real .xlsx
 from zaf_inventory.main_window import MainWindow  # noqa: E402

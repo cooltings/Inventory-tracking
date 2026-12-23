@@ -72,7 +72,7 @@ assert "1 written off" in tab.summary.text() and "Cost £10.00" in tab.summary.t
 QInputDialog.getText = staticmethod(lambda *a, **k: ("cracked board", True))
 working = InventoryTab(db, "working")
 working.select_id(1)
-working.write_off()
+working.write_off("Written Off")
 assert db.get("devices", 1)["status"] == WRITTEN_OFF
 assert db.stats()["working"]["n"] == 1
 

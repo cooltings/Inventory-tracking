@@ -6,9 +6,10 @@ import io
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSortFilterProxyModel,
                             Qt, Signal)
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QFileDialog, QGridLayout,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu,
-                               QMessageBox,
+                               QMessageBox, QRadioButton,
                                QPushButton, QTableView, QVBoxLayout, QWidget)
 
 from . import APP_ID, fileio, theme
@@ -16,8 +17,9 @@ from .db import device_title, num, part_title, split_faults
 from .device_test import TestDialog, export_report
 from .dialogs import (AdjustmentDialog, ItemDialog, NotesDialog, ReturnDialog, SaleDialog, UsePartDialog,
                       restore_with_prompt)
-from .fields import (DEVICE_FIELDS, DEVICE_STATUSES, EXCLUDED_SALE_STATUSES, NUMERIC_KINDS,
-                     PART_FIELDS, PART_STATUSES, RESERVED, SALE_FIELDS, WRITTEN_OFF)
+from .fields import (DEVICE_FIELDS, DEVICE_STATUSES, DISCARDED, EXCLUDED_SALE_STATUSES,
+                     NUMERIC_KINDS, OUT_OF_STOCK, PART_FIELDS, PART_STATUSES, RESERVED, SALE_FIELDS,
+                     SCRAPPED, WRITTEN_OFF)
 from .widgets import fmt_date, fmt_ts, money
 
 NUMERIC = NUMERIC_KINDS | {"pct1", "notes", "days"}
@@ -44,7 +46,7 @@ TAB_CONFIG = {
                                             ("photo_count", "Photos", "int"),
                                             ("note_count", "Notes", "notes")]),
         "hidden": {"accessories", "ebay_item_id", "source", "repair_cost", "photo_count",
-                   "cellular", "imei2", "reserved_for",
+                   "cellular", "dual_sim", "imei2", "reserved_for",
                    "purchase_date", "model_number", "ram", "battery_cycles", "os_version"},
         "filters": [("device_type", "Types"), ("brand", "Brands"), ("model", "Models"),
                     ("storage", "Storage"), ("grade", "Grades"), ("network", "Networks"),
@@ -62,7 +64,7 @@ TAB_CONFIG = {
                                             ("photo_count", "Photos", "int"),
                                             ("note_count", "Notes", "notes")]),
         "hidden": {"accessories", "ebay_item_id", "source", "battery_health", "photo_count",
-                   "cellular", "imei2", "reserved_for",
+                   "cellular", "dual_sim", "imei2", "reserved_for",
                    "listed_at", "days_listed",
                    "purchase_date", "est_profit", "model_number", "ram", "battery_cycles",
                    "os_version", "test_summary"},
@@ -105,6 +107,12 @@ TAB_CONFIG["reserved"] = {
     "hidden": (TAB_CONFIG["working"]["hidden"] - {"reserved_for"})
     | {"listed_at", "days_listed", "est_profit", "joblot_name", "lot_pl", "sell_lot_name"},
     "filters": [("section", "Sections")] + TAB_CONFIG["working"]["filters"],
+}
+
+# Sold Parts: part lines whose quantity has reached 0 (they move back when restocked)
+TAB_CONFIG["sold_parts"] = {
+    **TAB_CONFIG["parts"], "title": "Sold Parts",
+    "hidden": TAB_CONFIG["parts"]["hidden"] | {"min_qty", "stock_value", "quantity"},
 }
 
 PERIODS = ["All time", "Today", "This week", "This month", "Last month", "Last 30 days",
@@ -304,7 +312,7 @@ class InventoryTab(QWidget):
             self.combos[key] = cb
             filters.append(cb)
         self.low_only = None
-        if kind == "parts":
+        if kind == "parts":   # not on Sold Parts
             self.low_only = QCheckBox("Low stock only")
             self.low_only.toggled.connect(self.apply_filters)
         clear = QPushButton("Clear")
@@ -375,7 +383,9 @@ class InventoryTab(QWidget):
         if self.kind in ("working", "faulty", "reserved"):
             return self.db.list_devices(self.kind)
         if self.kind == "parts":
-            return self.db.list_parts()
+            return self.db.list_parts(sold=False)
+        if self.kind == "sold_parts":
+            return self.db.list_parts(sold=True)
         return self.db.list_sales()
 
     def refresh(self):
@@ -442,7 +452,8 @@ class InventoryTab(QWidget):
         rows = self.visible_rows()
         total = len(self.model.rows)
         shown = f"{len(rows)} of {total} shown" if len(rows) != total else f"{total} lines"
-        written_off = [r for r in rows if r.get("written_off")]
+        written_off = [r for r in rows if r.get("written_off") and not r.get("discarded")]
+        discarded = [r for r in rows if r.get("discarded")]
         rows = [r for r in rows if not r.get("written_off")]
         if self.kind in ("working", "faulty", "reserved"):
             units = sum(int(num(r.get("quantity"), 1)) for r in rows)
@@ -452,6 +463,8 @@ class InventoryTab(QWidget):
                     f"List value {money(listv)}")
             if listv:
                 text += f"   ·   Potential profit {money(listv - cost)}"
+        elif self.kind == "sold_parts":
+            text = f"{shown}   ·   part lines sold out (restock one to move it back to Parts)"
         elif self.kind == "parts":
             units = sum(int(num(r.get("quantity"))) for r in rows)
             value = sum(r["stock_value"] for r in rows)
@@ -467,12 +480,14 @@ class InventoryTab(QWidget):
             margin = f"{profit / revenue * 100:.1f}%" if revenue else "-"
             text = (f"{shown}   ·   {len(valid)} sales   ·   Revenue {money(revenue)}   ·   "
                     f"Fees {money(fees)}   ·   Profit {money(profit)}   ·   Margin {margin}")
+        def cost_of(items):
+            if self.table_name == "parts":
+                return sum(r["stock_value"] for r in items)
+            return sum(r["total_cost"] * int(num(r.get("quantity"), 1)) for r in items)
         if self.kind != "sales" and written_off:
-            if self.kind == "parts":
-                lost = sum(r["stock_value"] for r in written_off)
-            else:
-                lost = sum(r["total_cost"] * int(num(r.get("quantity"), 1)) for r in written_off)
-            text += f"   ·   {len(written_off)} written off ({money(lost)}, not counted)"
+            text += f"   ·   {len(written_off)} written off ({money(cost_of(written_off))}, not counted)"
+        if self.kind != "sales" and discarded:
+            text += f"   ·   {len(discarded)} discarded ({money(cost_of(discarded))} loss)"
         self.summary.setText(text)
 
     # ------------------------------------------------------------------ header state
@@ -639,7 +654,7 @@ class InventoryTab(QWidget):
         r = self.current()
         if not r:
             return
-        if self.kind == "parts" and int(num(r.get("quantity"))) <= 0:
+        if self.table_name == "parts" and int(num(r.get("quantity"))) <= 0:
             QMessageBox.information(self, "Out of Stock", "This part has no stock left.")
             return
         rec = self.db.get(self.table_name, r["id"])
@@ -739,7 +754,7 @@ class InventoryTab(QWidget):
             self._done(f"Added {len(rows)} item(s) to the job lot. See the Job Lots tab.")
 
     def sell_as_joblot(self):
-        rows = [r for r in self.selected() if r.get("status") not in ("Sold", WRITTEN_OFF)]
+        rows = [r for r in self.selected() if r.get("status") not in ("Sold",) + OUT_OF_STOCK]
         if not rows or self.kind == "sales":
             self.status_message.emit("Select the phones or parts to sell together first.")
             return
@@ -755,19 +770,30 @@ class InventoryTab(QWidget):
             self.sell_lot_created.emit(dlg.lot_id)
             self._done(f"{len(rows)} item(s) in the lot to sell. See Job Lots > Lots to Sell.")
 
-    def write_off(self):
-        rows = [r for r in self.selected() if r.get("status") != WRITTEN_OFF]
-        if not rows or self.kind == "sales":
+    def write_off(self, status=None):
+        """Scrap for parts (devices, still counted as stock), write off (not counted) or
+        discard (not counted, cost taken off profit as a loss)."""
+        if self.kind == "sales":
             return
-        names = ", ".join(r.get("sku") or "" for r in rows[:6]) + (" ..." if len(rows) > 6 else "")
-        reason, ok = QInputDialog.getText(
-            self, "Write Off", f"Write off {len(rows)} item(s): {names}\n\n"
-            "They stay on record but no longer count as stock.\nReason (optional):")
-        if not ok:
+        choices = ([SCRAPPED] if self.table_name == "devices" else []) + [WRITTEN_OFF, DISCARDED]
+        rows = self.selected()
+        if not rows:
             return
+        if status is None:
+            dlg = WriteOffDialog(choices, len(rows), self)
+            if not dlg.exec():
+                return
+            status, reason = dlg.result_values()
+        else:
+            names = ", ".join(r.get("sku") or "" for r in rows[:6]) + (" ..." if len(rows) > 6 else "")
+            reason, ok = QInputDialog.getText(self, status, f"{status}: {len(rows)} item(s): "
+                                              f"{names}\n\n{STATUS_HELP[status]}\n\nReason (optional):")
+            if not ok:
+                return
+        rows = [r for r in rows if r.get("status") != status]
         for r in rows:
-            self.db.write_off(self.table_name, r["id"], reason.strip())
-        self._done(f"Wrote off {len(rows)} item(s).")
+            self.db.write_off(self.table_name, r["id"], reason.strip(), status)
+        self._done(f"{status}: {len(rows)} item(s).")
 
     def copy_title(self):
         r = self.current()
@@ -921,7 +947,9 @@ class InventoryTab(QWidget):
                                    else "Move to Working Phones (repaired)", self.move)
             menu.addAction("Add to Job Lot (bought)...", self.add_to_joblot)
             menu.addAction("Sell as Job Lot...", self.sell_as_joblot)
-            menu.addAction("Write Off...", self.write_off)
+            wo = menu.addMenu("Scrap / Write Off / Discard")
+            for st in ([SCRAPPED] if self.table_name == "devices" else []) + [WRITTEN_OFF, DISCARDED]:
+                wo.addAction(st + "...", lambda st=st: self.write_off(st))
             status_menu = menu.addMenu("Set Status")
             for s in (DEVICE_STATUSES if self.table_name == "devices" else PART_STATUSES):
                 status_menu.addAction(s, lambda s=s: self.set_status(s))
@@ -939,6 +967,45 @@ class InventoryTab(QWidget):
         else:
             menu.addAction("Add New...", self.add)
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+
+STATUS_HELP = {
+    SCRAPPED: "Kept as stock for its parts: its cost still counts towards stock value.",
+    WRITTEN_OFF: "Stays on record but no longer counts as stock.",
+    DISCARDED: "Thrown away: no longer stock, and its cost counts as a loss against profit.",
+}
+
+
+class WriteOffDialog(QDialog):
+    """Pick Scrapped for Parts / Written Off / Discarded, plus a reason."""
+
+    def __init__(self, choices, count, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Scrap / Write Off / Discard")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"{count} item(s) selected. What happened to them?"))
+        self.buttons = []
+        for n, st in enumerate(choices):
+            rb = QRadioButton(st)
+            rb.setChecked(n == 0)
+            help_ = QLabel(STATUS_HELP[st])
+            help_.setObjectName("muted")
+            help_.setWordWrap(True)
+            help_.setContentsMargins(24, 0, 0, 6)
+            lay.addWidget(rb)
+            lay.addWidget(help_)
+            self.buttons.append((rb, st))
+        lay.addWidget(QLabel("Reason (optional):"))
+        self.reason = QLineEdit()
+        lay.addWidget(self.reason)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        lay.addWidget(box)
+
+    def result_values(self):
+        status = next(st for rb, st in self.buttons if rb.isChecked())
+        return status, self.reason.text()
 
 
 def _parse_date(text):

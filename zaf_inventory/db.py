@@ -7,8 +7,9 @@ from pathlib import Path
 
 from .checklist import summarise, summary_text
 from .paths import is_android
-from .fields import (DEFAULT_LISTS, DEVICE_FIELDS, EXCLUDED_SALE_STATUSES, PART_FIELDS, PHONE,
-                     RESERVED, SALE_FIELDS, SQL_TYPES, WRITTEN_OFF)
+from .fields import (DEFAULT_LISTS, DEVICE_FIELDS, DISCARDED, EXCLUDED_SALE_STATUSES,
+                     OUT_OF_STOCK, PART_FIELDS, PHONE, RESERVED, SALE_FIELDS, SCRAPPED,
+                     SQL_TYPES, WRITTEN_OFF)
 
 DEFAULT_SETTINGS = {
     "currency": "£",
@@ -37,6 +38,9 @@ DEFAULT_SETTINGS = {
     "sku_tag": "T" if is_android() else "",  # keeps tablet SKUs distinct from the PC's
 }
 
+# devices written off before 1.8.0 are moved to "Scrapped for Parts" (see _scrapped_migration)
+SCRAPPED_CUTOFF = "2026-12-24"
+
 SKU_PREFIX = {"working": "WP", "faulty": "FD", "parts": "PT"}
 
 # Tables kept in step between devices by sync. Each gets a permanent "uid" (same on
@@ -51,9 +55,9 @@ LEGACY_TS = "2000-01-01T00:00:00.000"
 _EXTRA_COLUMNS = {
     "devices": [("category", "TEXT NOT NULL DEFAULT 'working'"), ("sold_at", "TEXT"),
                 ("joblot_uid", "TEXT"), ("joblot_units", "INTEGER"),
-                ("sell_lot_uid", "TEXT"), ("sell_lot_qty", "INTEGER")],
+                ("sell_lot_uid", "TEXT"), ("sell_lot_qty", "INTEGER"), ("discarded_at", "TEXT")],
     "parts": [("joblot_uid", "TEXT"), ("joblot_units", "INTEGER"),
-              ("sell_lot_uid", "TEXT"), ("sell_lot_qty", "INTEGER")],
+              ("sell_lot_uid", "TEXT"), ("sell_lot_qty", "INTEGER"), ("discarded_at", "TEXT")],
     "sales": [("item_kind", "TEXT"), ("item_id", "INTEGER"), ("sell_lot_uid", "TEXT")],
 }
 _FIELDS = {"devices": DEVICE_FIELDS, "parts": PART_FIELDS, "sales": SALE_FIELDS}
@@ -215,6 +219,7 @@ class Database:
         self._sync_schema()
         self._listing_schema()
         self._repaired_sku_migration()
+        self._scrapped_migration()
         c.commit()
         self._columns = {}
 
@@ -232,6 +237,24 @@ class Database:
         c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_repaired_sku', ?)",
                   (now_iso(),))
 
+    def _scrapped_migration(self):
+        """One-off (1.8.0): what was "Written Off" before becomes "Scrapped for Parts", which
+        keeps its stock value. Only rows last changed before this release are touched, so
+        items written off on another device after it updated are left alone."""
+        c = self.conn
+        if c.execute("SELECT 1 FROM settings WHERE key='migrated_scrapped'").fetchone():
+            return
+        rows = c.execute("SELECT id, sku FROM devices WHERE status=? AND COALESCE(updated_at,'') < ?",
+                         (WRITTEN_OFF, SCRAPPED_CUTOFF)).fetchall()
+        now = now_iso()
+        for r in rows:
+            c.execute("UPDATE devices SET status=?, updated_at=? WHERE id=?", (SCRAPPED, now, r["id"]))
+            c.execute("INSERT INTO notes (entity, entity_id, created_at, body) VALUES (?,?,?,?)",
+                      ("device", r["id"], now, "Status changed from Written Off to Scrapped for "
+                       "Parts by the 1.8.0 update."))
+        c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_scrapped', ?)",
+                  (f"{now} ({len(rows)} devices)",))
+
     def _listing_schema(self):
         """Record the date an item is first listed, whichever way its status changes."""
         c = self.conn
@@ -244,6 +267,18 @@ class Database:
                 CREATE TRIGGER IF NOT EXISTS listed_{t}_ins AFTER INSERT ON {t}
                 WHEN NEW.status = 'Listed' AND COALESCE(NEW.listed_at, '') = '' BEGIN
                     UPDATE {t} SET listed_at = date('now', 'localtime') WHERE rowid = NEW.rowid;
+                END;
+                CREATE TRIGGER IF NOT EXISTS discarded_{t}_upd AFTER UPDATE OF status ON {t}
+                WHEN NEW.status = '{DISCARDED}' AND COALESCE(NEW.discarded_at, '') = '' BEGIN
+                    UPDATE {t} SET discarded_at = date('now', 'localtime') WHERE rowid = NEW.rowid;
+                END;
+                CREATE TRIGGER IF NOT EXISTS discarded_{t}_ins AFTER INSERT ON {t}
+                WHEN NEW.status = '{DISCARDED}' AND COALESCE(NEW.discarded_at, '') = '' BEGIN
+                    UPDATE {t} SET discarded_at = date('now', 'localtime') WHERE rowid = NEW.rowid;
+                END;
+                CREATE TRIGGER IF NOT EXISTS undiscarded_{t} AFTER UPDATE OF status ON {t}
+                WHEN NEW.status IS NOT '{DISCARDED}' AND NEW.discarded_at IS NOT NULL BEGIN
+                    UPDATE {t} SET discarded_at = NULL WHERE rowid = NEW.rowid;
                 END;
             """)
         # one-off for items from before listing dates were kept: use the first
@@ -397,7 +432,8 @@ class Database:
             r["age_days"] = _age_days(r.get("purchase_date") or r.get("created_at"), today)
             r["est_profit"] = round(num(r.get("list_price")) - r["total_cost"], 2) \
                 if r.get("list_price") else None
-            r["written_off"] = r.get("status") == WRITTEN_OFF
+            r["written_off"] = r.get("status") in OUT_OF_STOCK
+            r["discarded"] = r.get("status") == DISCARDED
             r["days_listed"] = _age_days(r.get("listed_at"), today) if r.get("listed_at") else None
             lot = lots.get(("devices", r["id"]))
             r["joblot_name"], r["lot_pl"] = (lot[0], lot[1]) if lot else ("", None)
@@ -406,16 +442,21 @@ class Database:
             r["section"] = "Working" if r.get("category") == "working" else "Faulty"
         return rows
 
-    def list_parts(self):
+    def list_parts(self, sold=None):
+        """sold=None: every part; False: parts with stock (or written off / discarded);
+        True: the Sold Parts section, lines that have reached quantity 0."""
         rows = self._with_counts("parts", "part")
+        if sold is not None:
+            rows = [r for r in rows if part_sold_out(r) == sold]
         lots = self.joblot_pl_map()
         selling = self.sell_lot_names()
         for r in rows:
             r["sell_lot_name"] = selling.get(r.get("sell_lot_uid"), "")
             qty = int(num(r.get("quantity")))
             r["stock_value"] = round(qty * num(r.get("unit_cost")), 2)
-            r["written_off"] = r.get("status") == WRITTEN_OFF
-            r["low_stock"] = not r["written_off"] and qty <= int(num(r.get("min_qty"), 0))
+            r["written_off"] = r.get("status") in OUT_OF_STOCK
+            r["discarded"] = r.get("status") == DISCARDED
+            r["low_stock"] = not r["written_off"] and 0 < qty <= int(num(r.get("min_qty"), 0))
             lot = lots.get(("parts", r["id"]))
             r["joblot_name"], r["lot_pl"] = (lot[0], lot[1]) if lot else ("", None)
         return rows
@@ -471,7 +512,8 @@ class Database:
                OR id IN (SELECT entity_id FROM notes WHERE entity='part' AND body LIKE :q)"""
         for r in self.conn.execute(q, {"q": like}):
             r = dict(r)
-            out.append({"where": "parts", "id": r["id"], "sku": r["sku"], "title": part_title(r),
+            out.append({"where": "sold_parts" if part_sold_out(r) else "parts", "id": r["id"],
+                        "sku": r["sku"], "title": part_title(r),
                         "detail": f"Qty {r['quantity'] or 0}", "status": r["status"]})
         q = """SELECT * FROM sales WHERE sku LIKE :q OR title LIKE :q OR order_number LIKE :q
                OR buyer LIKE :q OR imei LIKE :q OR serial LIKE :q OR tracking LIKE :q"""
@@ -635,15 +677,16 @@ class Database:
                      f"{qty} x {part.get('sku')} into {device.get('sku')}", commit=False)
         return cost
 
-    def write_off(self, table, row_id, reason=""):
-        """Mark a device or part as written off, keeping it on record with a note."""
+    def write_off(self, table, row_id, reason="", status=WRITTEN_OFF):
+        """Scrap for parts, write off or discard a device / part, keeping it on record
+        with a note. status is SCRAPPED, WRITTEN_OFF or DISCARDED."""
         entity = "device" if table == "devices" else "part"
         item = self.get(table, row_id)
         with self.conn:
-            self.update(table, row_id, {"status": WRITTEN_OFF}, commit=False)
-            self.add_note(entity, row_id, "Written off" + (f": {reason}" if reason else "."),
+            self.update(table, row_id, {"status": status}, commit=False)
+            self.add_note(entity, row_id, status + (f": {reason}" if reason else "."),
                           commit=False)
-            self.log(WRITTEN_OFF, entity, row_id,
+            self.log(status, entity, row_id,
                      f"{item.get('sku')}" + (f" - {reason}" if reason else ""), commit=False)
 
     def reserve_device(self, device_id, reserved_for=""):
@@ -796,7 +839,7 @@ class Database:
                 net += (num(s["sale_price"]) + num(s["postage_charged"]) - num(s["fees"])
                         - num(s["postage_cost"]) - num(s["other_costs"]))
             sold_units = min(sold_units, units)
-            remaining = 0 if r.get("status") in ("Sold", WRITTEN_OFF) else units - sold_units
+            remaining = 0 if r.get("status") in ("Sold",) + OUT_OF_STOCK else units - sold_units
             cost = (unit_cost + repair) * units
             list_price = num(r.get("list_price"))
             est = 0.0
@@ -808,8 +851,8 @@ class Database:
                                                  "Working" if r.get("category") == "working" else "Faulty")
             else:
                 title, where = part_title(r), "Parts"
-            if r.get("status") == WRITTEN_OFF:
-                where = "Written off"
+            if r.get("status") in OUT_OF_STOCK:
+                where = "Written off" if r.get("status") == WRITTEN_OFF else "Discarded"
             items.append({"table": r["table"], "id": r["id"], "sku": r.get("sku"), "title": title,
                           "where": where, "units": units, "unit_cost": unit_cost, "repairs": repair,
                           "cost": round(cost, 2), "sold_units": sold_units, "net_sales": round(net, 2),
@@ -1235,18 +1278,19 @@ class Database:
             r = c.execute("""SELECT COALESCE(SUM(COALESCE(quantity,1)),0) n,
                                     COALESCE(SUM(COALESCE(quantity,1)*(COALESCE(purchase_price,0)+COALESCE(repair_cost,0))),0) cost,
                                     COALESCE(SUM(COALESCE(quantity,1)*COALESCE(list_price,0)),0) listv
-                             FROM devices WHERE category=? AND COALESCE(status,'') NOT IN ('Sold', ?)""",
-                          (cat, WRITTEN_OFF)).fetchone()
+                             FROM devices WHERE category=? AND COALESCE(status,'') NOT IN ('Sold', ?, ?)""",
+                          (cat, *OUT_OF_STOCK)).fetchone()
             out[cat] = dict(r)
         r = c.execute("""SELECT COUNT(*) lines, COALESCE(SUM(quantity),0) qty,
                                 COALESCE(SUM(quantity*unit_cost),0) cost,
                                 COALESCE(SUM(quantity*list_price),0) listv FROM parts
-                         WHERE COALESCE(status,'') != ?""", (WRITTEN_OFF,)).fetchone()
+                         WHERE COALESCE(status,'') NOT IN (?, ?) AND COALESCE(quantity,0) > 0""",
+                      OUT_OF_STOCK).fetchone()
         out["parts"] = dict(r)
         out["low_stock"] = [dict(x) for x in c.execute(
             "SELECT * FROM parts WHERE COALESCE(quantity,0) <= COALESCE(min_qty,0) "
-            "AND COALESCE(min_qty,0) > 0 AND COALESCE(status,'') != ? ORDER BY quantity LIMIT 50",
-            (WRITTEN_OFF,))]
+            "AND COALESCE(min_qty,0) > 0 AND COALESCE(quantity,0) > 0 "
+            "AND COALESCE(status,'') NOT IN (?, ?) ORDER BY quantity LIMIT 50", OUT_OF_STOCK)]
         d = c.execute("""SELECT COALESCE(SUM(COALESCE(quantity,1)),0) n,
                                 COALESCE(SUM(COALESCE(quantity,1)*(COALESCE(purchase_price,0)+COALESCE(repair_cost,0))),0) cost
                          FROM devices WHERE status=?""", (WRITTEN_OFF,)).fetchone()
@@ -1254,6 +1298,7 @@ class Database:
                          FROM parts WHERE status=?""", (WRITTEN_OFF,)).fetchone()
         out["written_off"] = {"devices": d["n"], "parts": p["n"],
                               "cost": round(d["cost"] + p["cost"], 2)}
+        out["discarded"] = self.discarded_losses()
 
         excl = ",".join(f"'{s}'" for s in EXCLUDED_SALE_STATUSES)
         valid = f"COALESCE(status,'') NOT IN ({excl})"
@@ -1278,6 +1323,12 @@ class Database:
         out["year"] = sales_between(year_start)
         out["all"] = sales_between()
         out["last30"] = sales_between((today - dt.timedelta(days=30)).isoformat())
+        # discarded stock is a loss: it comes off profit in the period it was discarded
+        for key, start in (("month", month_start), ("year", year_start), ("all", None),
+                           ("last30", (today - dt.timedelta(days=30)).isoformat())):
+            loss = self.discarded_losses(start)["cost"]
+            out[key]["losses"] = loss
+            out[key]["profit"] = round(out[key]["profit"] - loss, 2)
 
         months = []
         y, m = today.year, today.month
@@ -1316,11 +1367,23 @@ class Database:
 
         cutoff = (today - dt.timedelta(days=aged)).isoformat()
         out["aged"] = [dict(x) for x in c.execute("""
-            SELECT * FROM devices WHERE COALESCE(status,'') NOT IN ('Sold', ?)
+            SELECT * FROM devices WHERE COALESCE(status,'') NOT IN ('Sold', ?, ?)
             AND COALESCE(purchase_date, substr(created_at,1,10)) <= ?
-            ORDER BY COALESCE(purchase_date, created_at) LIMIT 50""", (WRITTEN_OFF, cutoff))]
+            ORDER BY COALESCE(purchase_date, created_at) LIMIT 50""", (*OUT_OF_STOCK, cutoff))]
         out["aged_days"] = aged
         return out
+
+    def discarded_losses(self, start=None):
+        """Cost of discarded devices / parts (optionally only those discarded since start)."""
+        c = self.conn
+        when = " AND COALESCE(discarded_at, substr(updated_at,1,10)) >= ?" if start else ""
+        params = (DISCARDED, start) if start else (DISCARDED,)
+        d = c.execute(f"""SELECT COALESCE(SUM(COALESCE(quantity,1)),0) n,
+                                 COALESCE(SUM(COALESCE(quantity,1)*(COALESCE(purchase_price,0)+COALESCE(repair_cost,0))),0) cost
+                          FROM devices WHERE status=?{when}""", params).fetchone()
+        p = c.execute(f"""SELECT COALESCE(SUM(quantity),0) n, COALESCE(SUM(quantity*unit_cost),0) cost
+                          FROM parts WHERE status=?{when}""", params).fetchone()
+        return {"devices": d["n"], "parts": p["n"], "cost": round(d["cost"] + p["cost"], 2)}
 
     def integrity_check(self) -> str:
         return self.conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -1328,6 +1391,11 @@ class Database:
     def vacuum(self):
         self.conn.commit()
         self.conn.execute("VACUUM")
+
+
+def part_sold_out(p) -> bool:
+    """A part line with no stock left belongs in Sold Parts (written off / discarded stay put)."""
+    return int(num(p.get("quantity"))) <= 0 and p.get("status") not in OUT_OF_STOCK
 
 
 def sku_for_section(sku, category) -> str:

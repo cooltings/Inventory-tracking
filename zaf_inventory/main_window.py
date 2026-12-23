@@ -15,6 +15,7 @@ from .sell_lots import SellLotsTab
 from .sheets import SheetsTab
 from .sync import SyncError
 from .sync_ui import SyncController, SyncDialog, describe
+from .updater import Updater
 from .views import ActivityTab, InventoryTab
 from .widgets import UI, fmt_ts
 
@@ -46,7 +47,7 @@ class MainWindow(QMainWindow):
         self.dashboard = Dashboard(db)
         self.dashboard.open_item.connect(self.jump_to)
         self.inv = {k: InventoryTab(db, k)
-                    for k in ("working", "faulty", "reserved", "parts", "sales")}
+                    for k in ("working", "faulty", "reserved", "parts", "sold_parts", "sales")}
         self.sheets = SheetsTab(db)
         self.calc = FeeCalculatorTab(db)
         self.activity = ActivityTab(db)
@@ -55,6 +56,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.inv["faulty"], "Faulty / Repairs")
         self.tabs.addTab(self.inv["reserved"], "Reserved")
         self.tabs.addTab(self.inv["parts"], "Parts")
+        self.tabs.addTab(self.inv["sold_parts"], "Sold Parts")
         self.tabs.addTab(self.inv["sales"], "Sold")
         self.joblots = JobLotsTab(db)          # lots bought
         self.sell_lots = SellLotsTab(db)       # your own lots to sell
@@ -115,6 +117,10 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(str(exc), 15000)
         self.sync.apply_auto_setting()
 
+        # updates from GitHub (Help > Check for Updates; also checked on start)
+        self.updater = Updater(db, self)
+        self.updater.start_auto()
+
     # ------------------------------------------------------------------ actions
     def _act(self, text, slot, shortcut=None, tip=None):
         a = QAction(text, self)
@@ -146,8 +152,9 @@ class MainWindow(QMainWindow):
         self.a_sell_lot = self._act("Sell as Job Lot", t("sell_as_joblot"), "Ctrl+Shift+J",
                                     "Sell the selected items together as one job lot, with "
                                     "estimated profit")
-        self.a_writeoff = self._act("Write Off...", t("write_off"), None,
-                                    "Write off the selected items (kept on record, not counted)")
+        self.a_writeoff = self._act("Scrap / Write Off...", t("write_off"), None,
+                                    "Scrap for parts (still counted), write off (not counted) or "
+                                    "discard (counted as a loss) the selected items")
         self.a_delete = self._act("Delete", t("delete"), None, "Delete the selected items")
         self.a_calc = self._act("Calculate", self._send_to_calc, None,
                                 "Open the fee calculator with this item's cost and price")
@@ -217,6 +224,13 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Help")
         m.addAction("Keyboard Shortcuts", lambda: QMessageBox.information(
             self, "Keyboard Shortcuts", SHORTCUTS))
+        m.addSeparator()
+        m.addAction("Check for Updates...", lambda: self.updater.check())
+        auto = QAction("Check for Updates on Start", self, checkable=True)
+        auto.setChecked(self.db.setting("update_check", "1") == "1")
+        auto.toggled.connect(lambda on: self.updater.set_auto_check(on))
+        m.addAction(auto)
+        m.addSeparator()
         m.addAction("About", self.about)
 
         # Android has no visible menu bar, and narrow screens cut the toolbar off: a Menu
@@ -262,17 +276,18 @@ class MainWindow(QMainWindow):
         inv = isinstance(tab, InventoryTab)
         kind = tab.kind if inv else None
         devices = kind in ("working", "faulty", "reserved")
-        self.a_add.setEnabled(inv or tab is self.sheets)
+        sold_parts = kind == "sold_parts"
+        self.a_add.setEnabled((inv and not sold_parts) or tab is self.sheets)
         self.a_add.setToolTip("Add past sales / a profit adjustment" if kind == "sales"
                               else "Add a new item  (Ctrl+N)")
         for a in (self.a_edit, self.a_notes, self.a_delete, self.a_export, self.a_import):
             a.setEnabled(inv)
         self.a_export.setEnabled(inv or tab is self.sheets)
-        self.a_sell.setEnabled(inv and kind != "sales")
+        self.a_sell.setEnabled(inv and kind != "sales" and not sold_parts)
         self.a_dup.setEnabled(inv and kind != "sales")
-        self.a_writeoff.setEnabled(inv and kind != "sales")
+        self.a_writeoff.setEnabled(inv and kind != "sales" and not sold_parts)
         self.a_joblot.setEnabled(inv and kind != "sales")
-        self.a_sell_lot.setEnabled(inv and kind != "sales")
+        self.a_sell_lot.setEnabled(inv and kind != "sales" and not sold_parts)
         self.a_part.setEnabled(devices)
         self.a_test.setEnabled(devices)
         self.a_report.setEnabled(devices)
@@ -280,7 +295,7 @@ class MainWindow(QMainWindow):
         self.a_move.setText("Move to Faulty" if kind == "working" else
                             "Move Working/Faulty" if kind == "reserved" else "Move to Working")
         self.a_return.setEnabled(kind == "sales")
-        self.a_calc.setEnabled(inv and kind != "sales")
+        self.a_calc.setEnabled(inv and kind != "sales" and not sold_parts)
         if tab is self.dashboard:
             self.dashboard.refresh()
         elif tab is self.activity:
@@ -323,6 +338,11 @@ class MainWindow(QMainWindow):
             d = self.db.get("devices", row_id)
             if d and d.get("status") == "Reserved":
                 key = "reserved"
+        if where == "parts" and row_id is not None:
+            from .db import part_sold_out
+            p = self.db.get("parts", row_id)
+            if p and part_sold_out(p):
+                key = "sold_parts"
         if where == "sold":
             # a sold device: find its sale record
             row = self.db.conn.execute("SELECT id FROM sales WHERE item_kind='device' AND item_id=? "
@@ -342,7 +362,7 @@ class MainWindow(QMainWindow):
         r = tab.current()
         if not r:
             return
-        if tab.kind == "parts":
+        if tab.table_name == "parts":
             cost, price = num(r.get("unit_cost")), num(r.get("list_price"))
         else:
             cost, price = num(r.get("purchase_price")) + num(r.get("repair_cost")), \

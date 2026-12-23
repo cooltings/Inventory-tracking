@@ -57,7 +57,10 @@ for key in ("imei", "imei2", "network"):
 assert f.widgets["serial"].isVisibleTo(dlg)
 assert "Working Tablet" in dlg.header.text()
 f.widgets["cellular"].setChecked(True)
-assert f.widgets["imei"].isVisibleTo(dlg) and f.widgets["imei2"].isVisibleTo(dlg)
+assert f.widgets["imei"].isVisibleTo(dlg) and f.widgets["dual_sim"].isVisibleTo(dlg)
+assert not f.widgets["imei2"].isVisibleTo(dlg), "IMEI 2 waits for the Dual SIM box"
+f.widgets["dual_sim"].setChecked(True)
+assert f.widgets["imei2"].isVisibleTo(dlg)
 f.widgets["cellular"].setChecked(False)
 f.widgets["brand"].setEditText("Apple")
 f.widgets["model"].setEditText("iPad Air")
@@ -76,6 +79,7 @@ dual = ItemDialog(db, "devices", category="working")
 dual.form.widgets["brand"].setEditText("Samsung")
 dual.form.widgets["model"].setEditText("S23")
 dual.form.widgets["imei"].setText("490154203237518")
+dual.form.widgets["dual_sim"].setChecked(True)
 dual.form.widgets["imei2"].setText("356938035643809")     # already on the iPhone 11
 msgs = dual._check_imei_live()
 assert any("Same IMEI 2 already on WP-00001" in m for m in msgs), msgs

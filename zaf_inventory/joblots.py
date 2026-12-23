@@ -351,7 +351,7 @@ class JobLotsTab(QWidget):
             return
         i = items[0]
         where = {"Working": "working", "Faulty": "faulty", "Parts": "parts", "Sold": "sold",
-                 "Written off": "faulty"}.get(i["where"], "working")
-        if i["table"] == "devices" and i["where"] == "Written off":
+                 "Written off": "faulty", "Discarded": "faulty"}.get(i["where"], "working")
+        if i["table"] == "devices" and i["where"] in ("Written off", "Discarded"):
             where = self.db.get("devices", i["id"]).get("category") or "working"
         self.open_item.emit(where, i["id"])

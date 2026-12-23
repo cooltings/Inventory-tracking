@@ -76,7 +76,8 @@ jobs:
           ZAF_TEST_OUT: ${{ runner.temp }}/test-out
         run: |
           for t in test_backup_restore test_written_off test_device_tests test_sync test_files \
-                   test_listing_and_adjustments test_joblots_sku_layout test_sell_lots test_export_ai test_devices_v17; do
+                   test_listing_and_adjustments test_joblots_sku_layout test_sell_lots test_export_ai test_devices_v17 \
+                   test_v18; do
             python "tests/$t.py"
             code=$?
             if [ $code -ne 0 ]; then echo "::error::$t exited with code $code"; exit 1; fi
@@ -99,6 +100,25 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --name ZafInventory --icon app.ico `
             --exclude-module tkinter main.py
           Compress-Archive -Path dist/ZafInventory -DestinationPath ${{ matrix.asset }}
+
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = python -c "import zaf_inventory; print(zaf_inventory.__version__)"
+          & $iscc "/DAppVersion=$version" installer\ZafInventory.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item dist\ZafInventory-Windows-Setup.exe ZafInventory-Windows-Setup.exe
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: ZafInventory-Windows-Setup.exe
+          path: ZafInventory-Windows-Setup.exe
+          if-no-files-found: error
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
@@ -142,7 +162,8 @@ jobs:
             ## Downloads
             | Platform | File |
             |---|---|
-            | **Windows 10/11** | `ZafInventory-Windows-x64.zip`: unzip, then run `ZafInventory.exe` |
+            | **Windows 10/11 (recommended)** | `ZafInventory-Windows-Setup.exe`: installs the app with Start menu / desktop shortcuts. Updates then install from inside the app (Help → Check for Updates) |
+            | **Windows 10/11 (portable zip)** | `ZafInventory-Windows-x64.zip`: unzip, then run `ZafInventory.exe` |
             | **macOS (M1/M2/M3/M4)** | `ZafInventory-macOS-AppleSilicon.zip` |
             | **macOS (Intel)** | `ZafInventory-macOS-Intel.zip` |
             | **Linux** | `ZafInventory-Linux-x64.tar.gz`: extract, then run `ZafInventory/ZafInventory` |
@@ -157,7 +178,7 @@ jobs:
 
             **Portable mode:** create an empty `portable.txt` next to the app. Data is then kept in a `data` folder beside it.
             Otherwise, data lives in `%APPDATA%\ZafInventory` on Windows, `~/Library/Application Support/ZafInventory` on macOS, or `~/.local/share/ZafInventory` on Linux.
-            Upgrading never touches your data. Just replace the app folder.
+            Upgrading never touches your data. With the installer, just run the new one (or use Help → Check for Updates). With the zip, replace the app folder.
 
   # the Android build takes much longer; its APK is added to the release when it's done
   android-release:

@@ -32,17 +32,22 @@ NETWORKS = ("Unlocked", "EE", "O2", "Vodafone", "Three", "Tesco Mobile",
             "giffgaff", "Sky", "Other / Locked", "Unknown")
 # phones always have an IMEI; tablets and laptops only when they take a SIM (Cellular)
 PHONE = "Phone"
-DEVICE_TYPES = (PHONE, "Tablet", "Laptop")
+DEVICE_TYPES = (PHONE, "Tablet", "Laptop", "Sat Nav")
 RESERVED = "Reserved"
 RAM = ("1GB", "2GB", "3GB", "4GB", "6GB", "8GB", "12GB", "16GB")
 STORAGE = ("8GB", "16GB", "32GB", "64GB", "128GB", "256GB", "512GB", "1TB", "2TB")
+# Scrapped for parts: still stock, its cost still counts towards stock value.
+SCRAPPED = "Scrapped for Parts"
 # Written-off items stay on record but are left out of stock counts and values.
 WRITTEN_OFF = "Written Off"
+# Discarded items are left out of stock and their cost counts as a loss against profit.
+DISCARDED = "Discarded"
+OUT_OF_STOCK = (WRITTEN_OFF, DISCARDED)
 DEVICE_STATUSES = ("In Stock", "Listed", RESERVED, "Awaiting Repair",
-                   "In Repair", "On Hold", WRITTEN_OFF)
+                   "In Repair", "On Hold", SCRAPPED, WRITTEN_OFF, DISCARDED)
 PART_CONDITIONS = ("New - Genuine", "New - Aftermarket", "Used - Pulled",
                    "Refurbished", "Faulty / Untested")
-PART_STATUSES = ("In Stock", "Listed", "Reserved", WRITTEN_OFF)
+PART_STATUSES = ("In Stock", "Listed", "Reserved", WRITTEN_OFF, DISCARDED)
 SALE_STATUSES = ("Awaiting Payment", "Paid", "Shipped", "Delivered", "Completed",
                  "Returned", "Refunded", "Cancelled")
 # sales in these states are left out of revenue / profit totals
@@ -81,9 +86,9 @@ DEFAULT_LISTS = {
 DEVICE_FIELDS = [
     Field("sku", "SKU", "readonly"),
     Field("device_type", "Type", "choice", options=DEVICE_TYPES,
-          tip="Phone, tablet or laptop. Tablets / laptops only show IMEI when Cellular is ticked"),
+          tip="Phone, tablet, laptop or sat nav. Non-phones only show IMEI when Cellular is ticked"),
     Field("cellular", "Cellular", "bool", column=False,
-          tip="Tick for a tablet / laptop that takes a SIM (has an IMEI)"),
+          tip="Tick for a tablet / laptop / sat nav that takes a SIM (has an IMEI)"),
     Field("brand", "Brand", "combo", suggest="brands", required=True),
     Field("model", "Model", "combo", required=True, tip="e.g. iPhone 12 Pro"),
     Field("model_number", "Model No.", "text", column=False, tip="e.g. A2403 or SM-G991B"),
@@ -91,6 +96,8 @@ DEVICE_FIELDS = [
     Field("ram", "RAM", "combo", options=RAM, column=False),
     Field("colour", "Colour", "combo"),
     Field("imei", "IMEI", "text", tip="15 digit IMEI (*#06#)"),
+    Field("dual_sim", "Dual SIM", "bool", column=False,
+          tip="Tick for a dual SIM device to enter its second IMEI"),
     Field("imei2", "IMEI 2", "text", tip="Second IMEI on dual SIM phones (*#06# shows both)"),
     Field("serial", "Serial No.", "text"),
     Field("quantity", "Qty", "int", tip="Number of identical units in this line"),

@@ -205,12 +205,15 @@ class Dashboard(QWidget):
         sub = "Phones + faulty + parts"
         if wo["cost"] or wo["devices"] or wo["parts"]:
             sub += f"  ·  {money(wo['cost'])} written off"
+        if s["discarded"]["cost"]:
+            sub += f"  ·  {money(s['discarded']['cost'])} discarded (loss)"
         self.cards["stock_value"].set(money(total), sub)
         for key in ("month", "year", "all"):
             d = s[key]
             margin = f"  ·  {d['profit'] / d['revenue'] * 100:.0f}% margin" if d["revenue"] else ""
+            loss = f"  ·  after {money(d['losses'])} discarded" if d.get("losses") else ""
             self.cards[key].set(money(d["profit"]),
-                                f"{d['n']} sales  ·  revenue {money(d['revenue'])}{margin}",
+                                f"{d['n']} sales  ·  revenue {money(d['revenue'])}{margin}{loss}",
                                 good(d["profit"]))
         days = s["avg_days_to_sell"]
         basis = f"From listed to sold, {s['days_listed_n']} phones"

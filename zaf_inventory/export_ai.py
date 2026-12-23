@@ -10,7 +10,8 @@ from xml.sax.saxutils import escape
 
 from . import __version__
 from .checklist import CUSTOM_PREFIX, LABELS, summarise, summary_text
-from .db import EXCLUDED_SALE_STATUSES, WRITTEN_OFF, device_title, num, part_title
+from .db import (DISCARDED, EXCLUDED_SALE_STATUSES, OUT_OF_STOCK, SCRAPPED, WRITTEN_OFF,
+                 device_title, num, part_sold_out, part_title)
 from .fields import DEVICE_FIELDS, PART_FIELDS, SALE_FIELDS
 
 # what each sheet is for, so an AI (or a person) knows how to use it
@@ -95,7 +96,7 @@ def build_sheets(db):
     for d in devices:
         cost = num(d.get("purchase_price")) + num(d.get("repair_cost"))
         status = d.get("status") or ""
-        section = ("Sold" if status == "Sold" else "Written Off" if status == WRITTEN_OFF
+        section = ("Sold" if status == "Sold" else status if status in OUT_OF_STOCK + (SCRAPPED,)
                    else "Reserved" if status == "Reserved"
                    else "Working" if d.get("category") == "working" else "Faulty")
         end = d.get("sold_at") or today
@@ -200,7 +201,9 @@ def build_sheets(db):
                                           "Note", "Tested"], rows)
 
     # ---------------------------------------------------------------- summary
-    stock = [d for d in devices if (d.get("status") or "") not in ("Sold", WRITTEN_OFF)]
+    stock = [d for d in devices if (d.get("status") or "") not in ("Sold",) + OUT_OF_STOCK]
+    losses = db.discarded_losses()
+    in_stock = [p for p in parts if p.get("status") not in OUT_OF_STOCK and num(p.get("quantity")) > 0]
     counted = [s for s in sale_rows if not s.get("excluded")]
     cur = db.setting("currency") or ""
     summary = _sheet("Summary", ["Measure", "Value"], [
@@ -211,12 +214,16 @@ def build_sheets(db):
         ["Cost of phones in stock (purchase + repairs)",
          round(sum(num(d.get("purchase_price")) + num(d.get("repair_cost")) for d in stock), 2)],
         ["List value of phones in stock", round(sum(num(d.get("list_price")) for d in stock), 2)],
-        ["Part lines / units in stock", f"{len(parts)} / {int(sum(num(p.get('quantity')) for p in parts))}"],
+        ["Part lines / units in stock", f"{len(in_stock)} / {int(sum(num(p.get('quantity')) for p in in_stock))}"],
         ["Parts stock value", round(sum(num(p.get("quantity")) * num(p.get("unit_cost"))
-                                        for p in parts), 2)],
+                                        for p in in_stock), 2)],
+        ["Sold out part lines (Sold Parts)", sum(1 for p in parts if part_sold_out(p))],
         ["Sales counted", len(counted)],
         ["Revenue (sale prices)", round(sum(num(s.get("sale_price")) for s in counted), 2)],
-        ["Total profit", round(sum(num(s.get("profit")) for s in counted), 2)],
+        ["Total profit from sales", round(sum(num(s.get("profit")) for s in counted), 2)],
+        ["Discarded stock (loss)", losses["cost"]],
+        ["Total profit after discarded losses",
+         round(sum(num(s.get("profit")) for s in counted) - losses["cost"], 2)],
         ["Fee settings", f"{db.setting('fee_percent')}% + {cur}{db.setting('fee_fixed')}"],
     ])
     about = _sheet("About", ["Sheet", "Data", "Purpose / how to read it"],
